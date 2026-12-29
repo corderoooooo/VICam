@@ -6,6 +6,7 @@ A bodycam-style first person (formerly *First Person Plus*). It improves **VODKA
 
 - **Fixed FOV** (125° by default) at all times: no zoom when aiming, and the same FOV in vehicles.
 - **Steady view in and out of vehicles**: getting in is one smooth turn to the front, and getting out keeps you looking the same way, instead of the camera spinning round.
+- **Bike camera** (new in 3.0): on motorbikes and bicycles the view rides with the bike. It looks down over the bars, tilts with part of the lean in corners and shakes a little more the faster you go.
 - **The gun stays forward**: when you stop aiming, a rifle or shotgun keeps pointing ahead instead of swinging sideways across the picture.
 - **No shoulder in the way**: the left shoulder stays below the picture while you aim.
 - **In-game menu** (**U**) to change every setting while you play.
@@ -81,7 +82,18 @@ Not sure where to start? Try one of these and adjust from there:
 | Normal (the defaults) | 100% | 100% | 100% | 100% | 1.5 |
 | Strong bodycam | 200% | 200% | 100% | 200% | 1.5 |
 
-### 5. Turn it off, or start again
+### 5. Set the bike camera
+
+Get on a motorbike or bicycle in first person and look under **On a bike**:
+
+- **Lean with the bike**: 0% keeps the horizon level, 100% tilts the view as far as the bike.
+- **Look down**: how much of the bike you see.
+- **Speed shake**: vibration that grows with speed.
+- **Camera up** and **Camera forward**: move the camera if something is in the way.
+
+You can still look to the sides and behind you. While you aim, the game's own view comes back so the aim stays true. **Bike camera** turns all of it off.
+
+### 6. Turn it off, or start again
 
 - **Mod** (first line) turns everything off or on. It is remembered the next time you play.
 - **Reset to defaults** (last line): press Enter twice.
@@ -116,6 +128,11 @@ The menu changes all of these except `menu_key`. You can also edit the file by h
 | `lag` | Inertia and tilt when turning |
 | `recoil` | Recoil when shooting |
 | `smoothing` | How soft the motion is: `1` = light, higher = softer and less jittery (1 to 3, default 1.5) |
+| `bike_camera` | `1` = a view that rides with the bike on motorbikes and bicycles, `0` = the same view as in cars |
+| `bike_lean` | How much of the bike's lean the view takes over: `0` = level horizon, `1` = all of it (default 0.55) |
+| `bike_look_down` | How far it looks down at the bike: `0` = straight ahead, `1` = normal, up to `2` |
+| `bike_shake` | Vibration from speed: `0` = off, `1` = normal, up to `3` |
+| `bike_up`, `bike_forward` | Move the bike camera, in centimetres (-40 to 40, minus = down / back) |
 | `vignette` | First-person lens vignette (`1` on, `0` off). Needs VODKA's **Aim & Speed Vignette** option on (F10 → Picture) |
 
 `sway`, `shake`, `lag` and `recoil` are multipliers: 0 = off, 1 = normal, 2 = double. The menu shows them as percentages, up to 300%.
@@ -125,6 +142,10 @@ Changes to these settings are picked up about a second after you save the file, 
 The mod writes what it sees to `FirstPersonPlus.log` next to it.
 
 ## Changelog
+
+### 3.0
+- Bike camera: a view of its own on motorbikes and bicycles, with its own section in the menu (`[Bike]` in the ini). It is brand new and the best camera position may differ from bike to bike: use **Camera up** and **Camera forward**, and open an [issue](../../issues) if it looks wrong.
+- The menu shrinks to fit the screen.
 
 ### 2.4.1
 - Fixes while aiming.
