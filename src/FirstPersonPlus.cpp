@@ -116,6 +116,8 @@ const uint64_t GET_VEHICLE_PED_IS_USING = 0xE5D157829F6B52FE;        // (ped, fa
 const uint64_t GET_ENTITY_COORDS = 0x6C660BB25792A0F9;               // (entity, false) -> x, y, z floats
 const uint64_t GET_ENTITY_SPEED = 0x5ACC207E04945AEF;
 const uint64_t GET_ENTITY_HEADING = 0x91D0AAF83DCF226A;              // radians, 0 to 2 pi, counter-clockwise like our own
+const uint64_t IS_PED_ON_ANY_BIKE = 0x94C74948338D2A83;             // (ped)
+const uint64_t GET_ENTITY_ROTATION = 0x3CD34B701F635079;             // (entity, 2) -> pitch, roll, heading in radians
 const uint64_t GET_PED_BONE_INDEX = 0x41A551CEC0BD72F7, IS_PED_RELOADING = 0x739BA6AEDB4EFF39;
 const uint64_t GET_PED_BONE_COORDS = 0xBF1794B1E83F8039;             // (ped, bone tag, offset in the bone's axes)
 const uint64_t GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS = 0x4F1ED7B7E7660CD7;
@@ -140,6 +142,11 @@ struct Settings {
     bool  steadyExit = true;     // keep the view still while getting out of a vehicle
     float dotSize = 0.4f;        // reflex / holo sight dot while aiming: 1 = the game's size
     bool  vignette = true;
+    bool  bike = true;           // a view of its own on bikes
+    float bikeLean = 0.55f;      // how much of the bike's lean the view takes over
+    float bikeDown = 1.f;        // how far it looks down: 1 = the horizon a quarter from the top
+    float bikeUp = 0.f, bikeForward = 0.f;   // moves the eye, in centimetres
+    float bikeShake = 1.f;       // vibration from speed
 } S;
 
 static const char* kDefaultIni =
@@ -172,6 +179,18 @@ static const char* kDefaultIni =
 "recoil=1.0\r\n"
 "; Smoothing: 1 = light, higher = softer and less jittery (1 to 3)\r\n"
 "smoothing=1.5\r\n"
+"\r\n[Bike]\r\n"
+"; A camera of its own on motorbikes and bicycles, that rides with the bike: 1 = yes, 0 = no\r\n"
+"bike_camera=1\r\n"
+"; How much of the bike's lean the view takes over: 0 = the horizon stays level, 1 = all of it\r\n"
+"bike_lean=0.55\r\n"
+"; How far it looks down at the bike: 0 = straight ahead, 1 = normal\r\n"
+"bike_look_down=1.0\r\n"
+"; Vibration from speed: 0 = off, 1 = normal, 2 = double\r\n"
+"bike_shake=1.0\r\n"
+"; Moves the camera, in centimetres: up (minus = down) and forward (minus = back)\r\n"
+"bike_up=0\r\n"
+"bike_forward=0\r\n"
 "\r\n[Effects]\r\n"
 "; Lens vignette in first person: the game's own dark aiming vignette, kept on in first person (1 = on, 0 = off).\r\n"
 "; Needs VODKA's \"Aim & Speed Vignette\" option on.\r\n"
@@ -219,6 +238,10 @@ static void LoadSettings() {
     n.lag = flt("Motion", "lag", 1.f, 0.f, 5.f);    n.recoil = flt("Motion", "recoil", 1.f, 0.f, 5.f);
     n.smoothing = flt("Motion", "smoothing", 1.5f, 0.5f, 4.f);
     n.vignette = flt("Effects", "vignette", 1.f, 0.f, 1.f) != 0.f;
+    n.bike = flt("Bike", "bike_camera", 1.f, 0.f, 1.f) != 0.f;
+    n.bikeLean = flt("Bike", "bike_lean", 0.55f, 0.f, 1.f);   n.bikeDown = flt("Bike", "bike_look_down", 1.f, 0.f, 2.f);
+    n.bikeShake = flt("Bike", "bike_shake", 1.f, 0.f, 3.f);
+    n.bikeUp = flt("Bike", "bike_up", 0.f, -40.f, 40.f);      n.bikeForward = flt("Bike", "bike_forward", 0.f, -40.f, 40.f);
     S = n;
 }
 
@@ -339,6 +362,7 @@ static void Rotate(float* f, float pitch, float yaw, float roll) {
 
 static bool g_zoomed = false;                                 // camera thread: the game shows a view of its own: hands off
 static float g_calm = 0;                                          // camera thread: 1 while getting in or out, less motion then
+static float g_bikeW = 0;                                         // camera thread: 1 while the bike view is on
 static bool g_motionReset = false;                               // camera thread: start the motion afresh
 static void ApplyMotion(float* f, float dt) {
     V3 F{f[4], f[5], f[6]}, P{f[12], f[13], f[14]};
@@ -429,7 +453,7 @@ static void ApplyMotion(float* f, float dt) {
     float pitch = (stepPitch + brP + shP + lagPitch + bodyPitch + accelPitch + kPitch.x) * D2R;
     float yaw   = (stepYaw + shY + lagYaw + kYaw.x) * D2R;
     float roll  = (stepRoll + brR + shR + turnRoll + strafeRoll + kRoll.x) * D2R;
-    if (inVeh) { pitch *= 0.4f; yaw *= 0.4f; roll *= 0.4f; }
+    if (inVeh) { const float k = 0.4f - 0.25f * g_bikeW; pitch *= k; yaw *= k; roll *= k; }   // (a bike has its own motion)
     { float k = 1.f - 0.7f * g_calm; pitch *= k; yaw *= k; roll *= k; }
     if (g_zoomed) pitch = yaw = roll = 0.f;                    // that much closer, our motion would be far too much: the game's own only
     // final filter: removes frame-to-frame jumps without slowing the motion
@@ -732,6 +756,62 @@ static void PitchBy(float* f, float a) {                         // up and down,
     f[4] = F.x; f[5] = F.y; f[6] = F.z; f[8] = U.x; f[9] = U.y; f[10] = U.z;
 }
 //]exit-core
+
+// ---------------------------------------------------------------- the view on a bike
+// Rides with the bike instead of hanging level behind the player's look: it points where the bike points, looks down
+// so the bars fill the bottom of the picture, and takes over part of the lean, so the road tilts and the bars tip
+// over a bit further. Looking well to a side still works; small differences are taken out. Aiming gives the game's
+// own view back, so the aim stays true.
+//[bike-core
+struct BikeIn { bool on; float heading, pitch, lean, speed; };   // radians, m/s; lean to the right is positive
+struct BikeView {
+    float ramp = 0, w = 0, h = 0, p = 0, l = 0, v = 0, vWas = 0, acc = 0, t = 0; bool have = false;
+    float turn = 0, tilt = 0, roll = 0, eyeUp = 0, eyeFwd = 0;   // the result: how far to turn the picture, already weighted
+    static float ease(float x) { x = clampf(x, 0.f, 1.f); return x * x * (3.f - 2.f * x); }
+    static float far_(float a, float lo, float hi) { return ease((fabsf(a) - lo * D2R) / ((hi - lo) * D2R)); }
+    // GAME, GAMEP: where the picture looks without us. HALF: half the picture's height as an angle. dt = 0: a repeated frame
+    void step(const BikeIn& in, float game, float gameP, float half, float dt) {
+        bool on = in.on && fabsf(in.lean) < 75.f * D2R && fabsf(in.pitch) < 75.f * D2R;       // not while it falls over
+        ramp = clampf(ramp + (on ? 2.f : -5.f) * dt, 0.f, 1.f); w = ease(ramp);
+        if (ramp <= 0.f) { have = false; w = turn = tilt = roll = eyeUp = eyeFwd = 0; return; }
+        if (on) {
+            if (!have) { have = true; h = in.heading; p = in.pitch; l = in.lean; v = vWas = in.speed; acc = 0; }
+            h = WrapPi(h + WrapPi(in.heading - h) * (1.f - expf(-16.f * dt)));
+            p = approach(p, in.pitch, 6.f, dt); l = approach(l, in.lean, 9.f, dt); v = approach(v, clampf(in.speed, 0.f, 120.f), 8.f, dt);
+            if (dt > 0.f) { acc = approach(acc, clampf((v - vWas) / dt, -15.f, 15.f), 5.f, dt); vWas = v; }
+        }
+        t += dt;
+        const float look = WrapPi(game - h), side = far_(look, 10, 45);                       // a real look to the side
+        const float down = -atanf(0.46f * tanf(clampf(half, 5.f * D2R, 60.f * D2R))) * S.bikeDown;
+        const float own = gameP - p;                                                           // the player looks up or down
+        float want = p * 0.75f + down * (1.f - 0.6f * side) + own * far_(own, 12, 35) + clampf(acc * 0.18f, -2.f, 1.2f) * D2R;
+        const float s = clampf(v / 45.f, 0.f, 1.f), shake = (0.03f + 0.3f * s * s) * clampf(v / 3.f, 0.f, 1.f) * S.bikeShake * D2R;
+        want += noise1(t * 21.f, 2.1f) * shake;
+        turn = w * (WrapPi(WrapPi(h + look * side) - game) + noise1(t * 17.f, 5.3f) * shake * 0.5f);
+        tilt = w * (clampf(want, -1.3f, 1.3f) - gameP);
+        roll = clampf(l, -60.f * D2R, 60.f * D2R) * S.bikeLean * (1.f - 0.5f * side) + noise1(t * 15.f, 7.7f) * shake * 0.7f;
+        eyeUp = w * S.bikeUp * 0.01f; eyeFwd = w * S.bikeForward * 0.01f;
+    }
+};
+static float RollOf(const float* f) {                            // how far the picture is rolled to the right
+    V3 F{f[4], f[5], f[6]}, R{f[0], f[1], f[2]}, R0 = norm(V3{F.y, -F.x, 0.f}), U0 = cross(R0, F);
+    return atan2f(-dot(R, U0), dot(R, R0));
+}
+static void BikeApply(float* f, const BikeView& b) {
+    if (b.w <= 0.f) return;
+    const float was = RollOf(f);
+    Rotate(f, 0, 0, -was);                                       // level first, so the turns below don't mix
+    TurnWorld(f, b.turn); PitchBy(f, b.tilt);
+    Rotate(f, 0, 0, was + b.w * WrapPi(b.roll - was));
+    const float c = cosf(b.h), s = sinf(b.h), cl = cosf(b.l), sl = sinf(b.l);
+    const V3 fw{-s, c, 0}, up{c * sl, s * sl, cl};               // of the bike: ahead, and its own leaning up
+    const V3 d = fw * b.eyeFwd + up * b.eyeUp; f[12] += d.x; f[13] += d.y; f[14] += d.z;
+}
+//]bike-core
+static BikeView g_bike;                                          // camera thread only
+static std::atomic<DWORD> g_bikeMs{0};                           // script: when the values below were read, 0 = not on a bike
+static std::atomic<float> g_bikeH{0}, g_bikeP{0}, g_bikeL{0}, g_bikeV{0};
+static std::atomic<float> g_bikeSaw[6];                          // camera, for the log: look, pitch, roll without us; turn, tilt, roll
 static ExitHold g_exit;                                          // camera thread only
 static std::atomic<int>   g_move{MOVE_NONE};                     // script: the player is getting in or out
 static std::atomic<float> g_viewHeading{0};                      // camera: which way the player looks, before our motion
@@ -846,6 +926,14 @@ extern "C" void OnPublish(float* frameLens /*rcx*/, uint64_t* entrySp /*rsp al e
             }
         }
         V3 aim = norm(V3{frame[4], frame[5], frame[6]});            // where the game aims, before our motion
+        {
+            const DWORD read = g_bikeMs.load(); const float H = Heading(frame), P = asinf(clampf(frame[6], -1.f, 1.f)), R = RollOf(frame);
+            const BikeIn in{read && (int32_t)(GetTickCount() - read) < 250 && !g_aiming.load() && !g_zoomed && !g_ragdoll.load(), g_bikeH.load(), g_bikeP.load(), g_bikeL.load(), g_bikeV.load()};
+            g_bike.step(in, H, P, clampf(*lens, 1.f, 130.f) * 0.5f * D2R, repeat ? 0.f : dt);
+            BikeApply(frame, g_bike); g_bikeW = g_bike.w;
+            const float saw[6] = {WrapPi(H - in.heading), P, R, g_bike.turn, g_bike.tilt, RollOf(frame)};
+            for (int i = 0; i < 6; ++i) g_bikeSaw[i].store(saw[i], std::memory_order_relaxed);
+        }
         if (repeat) Rotate(frame, g_lastPitch, g_lastYaw, g_lastRoll); else ApplyMotion(frame, dt);
         static float dotB = 0.f;                                     // eases in and out with aiming
         if (!repeat) dotB = approach(dotB, g_aiming.load(std::memory_order_relaxed) ? 1.f : 0.f, 14.f, dt);
@@ -989,6 +1077,28 @@ static void SteadyExit(Ent ped, bool exists) {
             was == MOVE_IN ? "got in" : "got out of", (GetTickCount() - began) / 1000.f, g_exitWorst.load() / D2R, fabsf(g_exitOff.load()) / D2R, asked, g_held.load(), g_cuts.load(), g_blended.load(),
             was == MOVE_OUT && sit ? ", still in it" : "");
     was = now;
+}
+// Every tick on a bike: which way it points, how it leans and how fast it goes, for the camera
+static void BikeTick(Ent ped, bool exists) {
+    static bool onBike = false; static int tick = 0, lines = 0; static DWORD said = 0; static Ent bike;
+    if (tick++ % 5 == 0) {
+        bool now = exists && S.bike && callB(N::IS_PED_ON_ANY_BIKE, ped);
+        if (now) { bike = callE(N::GET_VEHICLE_PED_IS_USING, ped, false); now = bike.a && callB(N::DOES_ENTITY_EXIST, bike); }
+        onBike = now;
+    }
+    if (!onBike || !S.bike || !S.enabled || g_move.load() != MOVE_NONE || !callB(N::DOES_ENTITY_EXIST, bike)) { g_bikeMs.store(0); return; }
+    float a[3] = {0, 0, 0}; if (uint64_t* r = call(N::GET_ENTITY_ROTATION, bike, 2)) memcpy(a, r, 12);
+    const float h = callF(N::GET_ENTITY_HEADING, bike), v = callF(N::GET_ENTITY_SPEED, bike);
+    if (!std::isfinite(a[0] + a[1] + h + v) || fabsf(a[0]) > 6.3f || fabsf(a[1]) > 6.3f) { g_bikeMs.store(0); return; }
+    g_bikeH.store(WrapPi(h)); g_bikeP.store(WrapPi(a[0])); g_bikeL.store(WrapPi(a[1])); g_bikeV.store(v);
+    DWORD ms = GetTickCount(); g_bikeMs.store(ms ? ms : 1);
+    if (lines < 60 && ms - said > 4000 && ms - g_fpMs.load() < 300) {
+        said = ms; ++lines; float w[6]; for (int i = 0; i < 6; ++i) w[i] = g_bikeSaw[i].load() / D2R;
+        float e[3] = {0, 0, 0}, c[3] = {0, 0, 0}; if (uint64_t* r = call(N::GET_FINAL_RENDERED_CAM_COORD)) memcpy(e, r, 12); if (uint64_t* r = call(N::GET_ENTITY_COORDS, bike, false)) memcpy(c, r, 12);
+        const float x = e[0] - c[0], y = e[1] - c[1];
+        Log("bike: %.0f m/s, lean %.0f, pitch %.0f | the game's view: %.0f aside, pitch %.0f, roll %.0f | ours turns %.0f, tilts %.0f, roll %.0f | eye %.2f ahead, %.2f right, %.2f up",
+            v, a[1] / D2R, a[0] / D2R, w[0], w[1], w[2], w[3], w[4], w[5], -sinf(h) * x + cosf(h) * y, cosf(h) * x + sinf(h) * y, e[2] - c[2]);
+    }
 }
 static bool GameFocused() { HWND w = GetForegroundWindow(); DWORD pid = 0; if (w) GetWindowThreadProcessId(w, &pid); return pid == GetCurrentProcessId(); }
 
@@ -1365,7 +1475,7 @@ static void ArmsTick(Ent ped, bool exists) {
 // Drawn with ViceHook's overlay. Every change is used at once and saved to the ini a moment later. Only the
 // menu's own keys are kept from the game, so you can walk and look around while changing things.
 //[menu-core
-enum ItemKind { IT_SECTION, IT_SWITCH, IT_FOV, IT_PERCENT, IT_NUMBER, IT_RESET };
+enum ItemKind { IT_SECTION, IT_SWITCH, IT_FOV, IT_PERCENT, IT_NUMBER, IT_CM, IT_RESET };
 struct Item { ItemKind kind; const char* label; const char* help; const char* section; const char* key; float* f; bool* b; float lo, hi, step; };
 static Item kItems[] = {
     {IT_SWITCH,  "Mod",                    "Turn the whole mod on or off", "General", "enabled", 0, &S.enabled, 0, 0, 0},
@@ -1382,6 +1492,13 @@ static Item kItems[] = {
     {IT_PERCENT, "Turn weight",            "How much the camera trails your turns", "Motion", "lag", &S.lag, 0, 0, 3, 0.1f},
     {IT_PERCENT, "Recoil",                 "Kick when you shoot", "Motion", "recoil", &S.recoil, 0, 0, 3, 0.1f},
     {IT_NUMBER,  "Smoothing",              "Higher is softer and less jittery", "Motion", "smoothing", &S.smoothing, 0, 1, 3, 0.1f},
+    {IT_SECTION, "On a bike", 0, 0, 0, 0, 0, 0, 0, 0},
+    {IT_SWITCH,  "Bike camera",            "A view that rides with the bike", "Bike", "bike_camera", 0, &S.bike, 0, 0, 0},
+    {IT_PERCENT, "Lean with the bike",     "0%: level horizon. 100%: tilts all the way", "Bike", "bike_lean", &S.bikeLean, 0, 0, 1, 0.05f},
+    {IT_PERCENT, "Look down",              "How much of the bike you see", "Bike", "bike_look_down", &S.bikeDown, 0, 0, 2, 0.1f},
+    {IT_PERCENT, "Speed shake",            "Vibration that grows with speed", "Bike", "bike_shake", &S.bikeShake, 0, 0, 3, 0.1f},
+    {IT_CM,      "Camera up",              "Raise or lower the camera", "Bike", "bike_up", &S.bikeUp, 0, -40, 40, 2},
+    {IT_CM,      "Camera forward",         "Move the camera ahead or back", "Bike", "bike_forward", &S.bikeForward, 0, -40, 40, 2},
     {IT_SECTION, "Effects", 0, 0, 0, 0, 0, 0, 0, 0},
     {IT_SWITCH,  "Lens vignette",          "Dark edges. Needs VODKA's own vignette on", "Effects", "vignette", 0, &S.vignette, 0, 0, 0},
     {IT_RESET,   "Reset to defaults",      "Press Enter twice to reset every setting", 0, 0, 0, 0, 0, 0, 0},
@@ -1417,6 +1534,7 @@ static void MenuSelect(DWORD now) {                      // enter
 static void MenuValue(const Item& it, char* o, size_t n) {
     o[0] = 0;
     if (it.kind == IT_SWITCH) snprintf(o, n, *it.b ? "On" : "Off");
+    else if (it.kind == IT_CM) snprintf(o, n, "%+.0f cm", *it.f);
     else if (it.kind == IT_FOV) { if (*it.f < 1.f) snprintf(o, n, "Game"); else snprintf(o, n, "%.0f\xC2\xB0", *it.f); }
     else if (it.kind == IT_PERCENT) snprintf(o, n, "%.0f%%", *it.f * 100.f);
     else if (it.kind == IT_NUMBER) snprintf(o, n, "%.1f", *it.f);
@@ -1428,11 +1546,14 @@ static void MenuDraw(float aspect, DWORD now, bool firstPerson) {
     const float ROW = 0.036f, SEC = 0.040f, HEAD = 0.092f, FOOT = 0.106f, W = 0.46f, PAD = 0.026f, FS = 0.0195f;
     float H = HEAD + FOOT; for (auto& it : kItems) H += it.kind == IT_SECTION ? SEC : ROW;
     const float X = aspect - W - 0.035f, Y = (1.f - H) * 0.5f;
-    auto rect = [&](float x, float y, float w, float h, uint32_t c) { pDrawRect(x / aspect, y, w / aspect, h, c); };
-    auto text = [&](const char* t, float x, float y, float size, uint32_t c, int align) { pDrawText(t, x / aspect, y, size, c, align); };
+    const float K = H > 0.94f ? 0.94f / H : 1.f, EDGE = aspect - 0.035f;  // a long list shrinks to fit, towards the right edge
+    auto px = [&](float x) { return (EDGE - (EDGE - x) * K) / aspect; };
+    auto py = [&](float y) { return 0.5f + (y - 0.5f) * K; };
+    auto rect = [&](float x, float y, float w, float h, uint32_t c) { pDrawRect(px(x), py(y), w * K / aspect, h * K, c); };
+    auto text = [&](const char* t, float x, float y, float size, uint32_t c, int align) { pDrawText(t, px(x), py(y), size * K, c, align); };
     auto disc = [&](float cx, float cy, float r, uint32_t c) {
         if (!pDrawPoly) { rect(cx - r, cy - r, 2 * r, 2 * r, c); return; }
-        float xy[72]; for (int i = 0; i < 36; ++i) { float a = i * 2.f * PI / 36.f; xy[2 * i] = (cx + r * cosf(a)) / aspect; xy[2 * i + 1] = cy + r * sinf(a); }
+        float xy[72]; for (int i = 0; i < 36; ++i) { float a = i * 2.f * PI / 36.f; xy[2 * i] = px(cx + r * cosf(a)); xy[2 * i + 1] = py(cy + r * sinf(a)); }
         pDrawPoly(xy, 36, c); };
     rect(X, Y, W, H, BG);
     const float m = 0.010f, l = 0.022f, t = 0.0022f;                       // viewfinder corners
@@ -1443,7 +1564,7 @@ static void MenuDraw(float aspect, DWORD now, bool firstPerson) {
     bool on = S.enabled;                                                   // the dot blinks while it is running
     if (!on || (now / 700) % 2 == 0) disc(X + PAD + 0.017f, Y + 0.0568f, 0.0125f, on ? RED : GREY);
     text("VICam", X + PAD + 0.040f, Y + 0.032f, 0.034f, TEXT, 0);
-    text("2.4.1", X + W - PAD - 0.004f, Y + 0.043f, 0.018f, DIM, 2);
+    text("3.0", X + W - PAD - 0.004f, Y + 0.043f, 0.018f, DIM, 2);
     float y = Y + HEAD;
     for (int i = 0; i < ITEMS; ++i) {
         const Item& it = kItems[i];
@@ -1547,7 +1668,7 @@ static double Now() { static LARGE_INTEGER fq; if (!fq.QuadPart) QueryPerformanc
 static void ScriptMain() {
     if (HANDLE th = CreateThread(nullptr, 0, LogThread, nullptr, 0, nullptr)) { CloseHandle(th); g_logThread = true; }
     LoadSettings();
-    Log("VICam 2.4.1 loaded. FOV %g, sight dot %g, sway %g shake %g lag %g recoil %g, smoothing %g, vignette %d", S.fov, S.dotSize, S.sway, S.shake, S.lag, S.recoil, S.smoothing, (int)S.vignette);
+    Log("VICam 3.0 loaded. FOV %g, sight dot %g, sway %g shake %g lag %g recoil %g, smoothing %g, vignette %d", S.fov, S.dotSize, S.sway, S.shake, S.lag, S.recoil, S.smoothing, (int)S.vignette);
     static bool hooked = false;
     if (!hooked) {
         g_base = pGetGameBase ? pGetGameBase() : 0;
@@ -1575,6 +1696,7 @@ static void ScriptMain() {
         Ent ped = callE(N::PLAYER_PED_ID);
         bool exists = callB(N::DOES_ENTITY_EXIST, ped);
         SteadyExit(ped, exists);
+        BikeTick(ped, exists);
         { const double a = Now(); ArmsTick(ped, exists); costArms += Now() - a; }
         if (exists) {
             if (S.recoil > 0 && callB(N::IS_PED_SHOOTING, ped)) { static DWORD lastShot = 0; DWORD t = GetTickCount(); if (t - lastShot > 60) { g_shots.fetch_add(1); lastShot = t; } }
