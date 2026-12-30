@@ -94,6 +94,7 @@ struct Ent { uint64_t a = 0, b = 0; };
 static void push(int v)       { pNativePush64((uint64_t)(int64_t)v); }
 static void push(float v)     { uint32_t u; memcpy(&u, &v, 4); pNativePush64(u); }
 static void push(bool v)      { pNativePush64(v ? 1 : 0); }
+static void push(uint64_t v)  { pNativePush64(v); }
 static void push(Ent e)       { pNativePush64(e.a); pNativePush64(e.b); }
 static void pushAll() {}
 template <class T, class... R> static void pushAll(T a, R... r) { push(a); pushAll(r...); }
@@ -116,7 +117,8 @@ const uint64_t GET_VEHICLE_PED_IS_USING = 0xE5D157829F6B52FE;        // (ped, fa
 const uint64_t GET_ENTITY_COORDS = 0x6C660BB25792A0F9;               // (entity, false) -> x, y, z floats
 const uint64_t GET_ENTITY_SPEED = 0x5ACC207E04945AEF;
 const uint64_t GET_ENTITY_HEADING = 0x91D0AAF83DCF226A;              // radians, 0 to 2 pi, counter-clockwise like our own
-const uint64_t IS_PED_ON_ANY_BIKE = 0x94C74948338D2A83;             // (ped)
+const uint64_t GET_ENTITY_MODEL = 0x6DEF2C9A2589560C;                // 64-bit
+const uint64_t IS_THIS_MODEL_A_BIKE = 0xDEDA33888CCE42E0;            // (model) motorbikes and bicycles
 const uint64_t GET_ENTITY_ROTATION = 0x3CD34B701F635079;             // (entity, 2) -> pitch, roll, heading in radians
 const uint64_t GET_PED_BONE_INDEX = 0x41A551CEC0BD72F7, IS_PED_RELOADING = 0x739BA6AEDB4EFF39;
 const uint64_t GET_PED_BONE_COORDS = 0xBF1794B1E83F8039;             // (ped, bone tag, offset in the bone's axes)
@@ -142,6 +144,7 @@ struct Settings {
     bool  steadyExit = true;     // keep the view still while getting out of a vehicle
     float dotSize = 0.4f;        // reflex / holo sight dot while aiming: 1 = the game's size
     bool  vignette = true;
+    float bikeFov = 135.f;       // field of view on bikes
     bool  bike = true;           // a view of its own on bikes
     float bikeLean = 0.55f;      // how much of the bike's lean the view takes over
     float bikeDown = 1.f;        // how far it looks down: 1 = the horizon a quarter from the top
@@ -182,6 +185,8 @@ static const char* kDefaultIni =
 "\r\n[Bike]\r\n"
 "; A camera of its own on motorbikes and bicycles, that rides with the bike: 1 = yes, 0 = no\r\n"
 "bike_camera=1\r\n"
+"; FOV on bikes, horizontal degrees at 16:9 (60 to 150)\r\n"
+"bike_fov=135\r\n"
 "; How much of the bike's lean the view takes over: 0 = the horizon stays level, 1 = all of it\r\n"
 "bike_lean=0.55\r\n"
 "; How far it looks down at the bike: 0 = straight ahead, 1 = normal\r\n"
@@ -239,6 +244,7 @@ static void LoadSettings() {
     n.smoothing = flt("Motion", "smoothing", 1.5f, 0.5f, 4.f);
     n.vignette = flt("Effects", "vignette", 1.f, 0.f, 1.f) != 0.f;
     n.bike = flt("Bike", "bike_camera", 1.f, 0.f, 1.f) != 0.f;
+    n.bikeFov = flt("Bike", "bike_fov", 135.f, 60.f, 150.f);
     n.bikeLean = flt("Bike", "bike_lean", 0.55f, 0.f, 1.f);   n.bikeDown = flt("Bike", "bike_look_down", 1.f, 0.f, 2.f);
     n.bikeShake = flt("Bike", "bike_shake", 1.f, 0.f, 3.f);
     n.bikeUp = flt("Bike", "bike_up", 0.f, -40.f, 40.f);      n.bikeForward = flt("Bike", "bike_forward", 0.f, -40.f, 40.f);
@@ -772,7 +778,7 @@ struct BikeView {
     // GAME, GAMEP: where the picture looks without us. HALF: half the picture's height as an angle. dt = 0: a repeated frame
     void step(const BikeIn& in, float game, float gameP, float half, float dt) {
         bool on = in.on && fabsf(in.lean) < 75.f * D2R && fabsf(in.pitch) < 75.f * D2R;       // not while it falls over
-        ramp = clampf(ramp + (on ? 2.f : -5.f) * dt, 0.f, 1.f); w = ease(ramp);
+        ramp = clampf(ramp + (on ? 2.f : -4.f) * dt, 0.f, 1.f); w = ease(ramp);
         if (ramp <= 0.f) { have = false; w = turn = tilt = roll = eyeUp = eyeFwd = 0; return; }
         if (on) {
             if (!have) { have = true; h = in.heading; p = in.pitch; l = in.lean; v = vWas = in.speed; acc = 0; }
@@ -889,7 +895,7 @@ extern "C" void OnPublish(float* frameLens /*rcx*/, uint64_t* entrySp /*rsp al e
     if (g_zoomed || S.fov <= 0.f) { if (!repeat) g_untouched.fetch_add(1, std::memory_order_relaxed); } else g_untouched.store(0, std::memory_order_relaxed);
     if (g_zoomed) *lens = nextafterf(*lens, 0.f);                // (VODKA widens an angle it knows; a hair less and it is ours)
     if (!g_zoomed && S.fov > 0.f && std::isfinite(*lens) && *lens >= 1.f && *lens <= 130.f) {
-        float v = 2.f * atanf(tanf(S.fov * 0.5f * D2R) * (9.f / 16.f)) / D2R;
+        float v = 2.f * atanf(tanf((S.fov + (S.bikeFov - S.fov) * g_bikeW) * 0.5f * D2R) * (9.f / 16.f)) / D2R;
         if (v >= 1.f && v <= 130.f) *lens = v;
     }
     (void)native;
@@ -1082,8 +1088,16 @@ static void SteadyExit(Ent ped, bool exists) {
 static void BikeTick(Ent ped, bool exists) {
     static bool onBike = false; static int tick = 0, lines = 0; static DWORD said = 0; static Ent bike;
     if (tick++ % 5 == 0) {
-        bool now = exists && S.bike && callB(N::IS_PED_ON_ANY_BIKE, ped);
-        if (now) { bike = callE(N::GET_VEHICLE_PED_IS_USING, ped, false); now = bike.a && callB(N::DOES_ENTITY_EXIST, bike); }
+        bool now = false;
+        if (exists && S.bike && g_inVeh.load()) {
+            bike = callE(N::GET_VEHICLE_PED_IS_USING, ped, false);
+            if (bike.a && callB(N::DOES_ENTITY_EXIST, bike)) {
+                uint64_t* r = call(N::GET_ENTITY_MODEL, bike); const uint64_t model = r ? *r : 0;
+                now = model && callB(N::IS_THIS_MODEL_A_BIKE, model);
+                static uint64_t told = 0; static int tells = 0;
+                if (model != told && tells < 40) { told = model; ++tells; Log("vehicle %016llx: %s", (unsigned long long)model, now ? "a bike, bike camera" : "not a bike"); }
+            }
+        }
         onBike = now;
     }
     if (!onBike || !S.bike || !S.enabled || g_move.load() != MOVE_NONE || !callB(N::DOES_ENTITY_EXIST, bike)) { g_bikeMs.store(0); return; }
@@ -1475,7 +1489,7 @@ static void ArmsTick(Ent ped, bool exists) {
 // Drawn with ViceHook's overlay. Every change is used at once and saved to the ini a moment later. Only the
 // menu's own keys are kept from the game, so you can walk and look around while changing things.
 //[menu-core
-enum ItemKind { IT_SECTION, IT_SWITCH, IT_FOV, IT_PERCENT, IT_NUMBER, IT_CM, IT_RESET };
+enum ItemKind { IT_SECTION, IT_SWITCH, IT_FOV, IT_PERCENT, IT_NUMBER, IT_CM, IT_DEGREES, IT_RESET };
 struct Item { ItemKind kind; const char* label; const char* help; const char* section; const char* key; float* f; bool* b; float lo, hi, step; };
 static Item kItems[] = {
     {IT_SWITCH,  "Mod",                    "Turn the whole mod on or off", "General", "enabled", 0, &S.enabled, 0, 0, 0},
@@ -1494,6 +1508,7 @@ static Item kItems[] = {
     {IT_NUMBER,  "Smoothing",              "Higher is softer and less jittery", "Motion", "smoothing", &S.smoothing, 0, 1, 3, 0.1f},
     {IT_SECTION, "On a bike", 0, 0, 0, 0, 0, 0, 0, 0},
     {IT_SWITCH,  "Bike camera",            "A view that rides with the bike", "Bike", "bike_camera", 0, &S.bike, 0, 0, 0},
+    {IT_DEGREES, "Bike field of view",     "How wide you see on a bike", "Bike", "bike_fov", &S.bikeFov, 0, 60, 150, 1},
     {IT_PERCENT, "Lean with the bike",     "0%: level horizon. 100%: tilts all the way", "Bike", "bike_lean", &S.bikeLean, 0, 0, 1, 0.05f},
     {IT_PERCENT, "Look down",              "How much of the bike you see", "Bike", "bike_look_down", &S.bikeDown, 0, 0, 2, 0.1f},
     {IT_PERCENT, "Speed shake",            "Vibration that grows with speed", "Bike", "bike_shake", &S.bikeShake, 0, 0, 3, 0.1f},
@@ -1534,7 +1549,8 @@ static void MenuSelect(DWORD now) {                      // enter
 static void MenuValue(const Item& it, char* o, size_t n) {
     o[0] = 0;
     if (it.kind == IT_SWITCH) snprintf(o, n, *it.b ? "On" : "Off");
-    else if (it.kind == IT_CM) snprintf(o, n, "%+.0f cm", *it.f);
+    else if (it.kind == IT_CM) snprintf(o, n, fabsf(*it.f) < 0.5f ? "0 cm" : "%+.0f cm", *it.f);
+    else if (it.kind == IT_DEGREES) snprintf(o, n, "%.0f\xC2\xB0", *it.f);
     else if (it.kind == IT_FOV) { if (*it.f < 1.f) snprintf(o, n, "Game"); else snprintf(o, n, "%.0f\xC2\xB0", *it.f); }
     else if (it.kind == IT_PERCENT) snprintf(o, n, "%.0f%%", *it.f * 100.f);
     else if (it.kind == IT_NUMBER) snprintf(o, n, "%.1f", *it.f);
@@ -1564,7 +1580,7 @@ static void MenuDraw(float aspect, DWORD now, bool firstPerson) {
     bool on = S.enabled;                                                   // the dot blinks while it is running
     if (!on || (now / 700) % 2 == 0) disc(X + PAD + 0.017f, Y + 0.0568f, 0.0125f, on ? RED : GREY);
     text("VICam", X + PAD + 0.040f, Y + 0.032f, 0.034f, TEXT, 0);
-    text("3.0", X + W - PAD - 0.004f, Y + 0.043f, 0.018f, DIM, 2);
+    text("3.1", X + W - PAD - 0.004f, Y + 0.043f, 0.018f, DIM, 2);
     float y = Y + HEAD;
     for (int i = 0; i < ITEMS; ++i) {
         const Item& it = kItems[i];
@@ -1668,7 +1684,7 @@ static double Now() { static LARGE_INTEGER fq; if (!fq.QuadPart) QueryPerformanc
 static void ScriptMain() {
     if (HANDLE th = CreateThread(nullptr, 0, LogThread, nullptr, 0, nullptr)) { CloseHandle(th); g_logThread = true; }
     LoadSettings();
-    Log("VICam 3.0 loaded. FOV %g, sight dot %g, sway %g shake %g lag %g recoil %g, smoothing %g, vignette %d", S.fov, S.dotSize, S.sway, S.shake, S.lag, S.recoil, S.smoothing, (int)S.vignette);
+    Log("VICam 3.1 loaded. FOV %g, sight dot %g, sway %g shake %g lag %g recoil %g, smoothing %g, vignette %d", S.fov, S.dotSize, S.sway, S.shake, S.lag, S.recoil, S.smoothing, (int)S.vignette);
     static bool hooked = false;
     if (!hooked) {
         g_base = pGetGameBase ? pGetGameBase() : 0;
